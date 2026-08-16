@@ -277,11 +277,15 @@ kubectl apply -k deploy/kubernetes/overlays/sandbox-runners
 
 **Credentials & auth** — two separate concerns, don't conflate:
 
-- **Server auth.** Front the server with `header`/`oidc` auth or run single-user;
-  the built-in `accounts` mode refuses the per-session runner dial-back (`403`),
-  a framework-level limit shared by all sandbox providers — see [Auth](../README.md#auth).
+- **Server auth.** Any mode works — `accounts`, `oidc`, `header`, or
+  single-user. The runner dial-back resolves its owner from the managed-launch
+  record, and `accounts`/`oidc` mint the owner bearer its HTTP callbacks need —
+  see [Auth](../README.md#auth).
 - **Model keys** (`ANTHROPIC_API_KEY` / `CLAUDE_CODE_OAUTH_TOKEN` / `OPENAI_API_KEY`
-  / `GIT_TOKEN` / …) ride the `omnigent-creds` Secret projected into every runner Pod.
+  / `GIT_TOKEN` / …) ride the `omnigent-creds` Secret projected into every runner
+  Pod. Users can override them with their own via **Settings → Model
+  credentials**, which are folded into that session's per-Pod Secret and
+  projected over the shared one.
 
 Both are detailed in
 [`overlays/sandbox-runners/README.md`](overlays/sandbox-runners/README.md#server-auth-managed-hosts).

@@ -392,11 +392,12 @@ overrides this auto-selection.
 | `header` | Behind an existing SSO proxy (oauth2-proxy, AWS ALB OIDC, Cloudflare Access, Tailscale Funnel, …) that injects an identity header | The default when `OMNIGENT_AUTH_ENABLED` is off; or pin `OMNIGENT_AUTH_PROVIDER=header`. Reads `X-Forwarded-Email` by default; set `OMNIGENT_AUTH_HEADER` for proxies that use another name (e.g. `Cf-Access-Authenticated-User-Email`), and `OMNIGENT_AUTH_HEADER_STRIP_PREFIX=accounts.google.com:` for Google IAP. Proxy MUST strip any inbound copy of the header from clients. Missing headers are always rejected. |
 
 > [!NOTE]
-> **Managed sandboxes need `header`/`oidc` or single-user auth.** Each session's
-> runner dials back with the *user's* identity, which the built-in `accounts` mode
-> (the deploy default above) can't supply over the runner WebSocket — it returns
-> `403` even though the host connects. Framework-level; applies to every sandbox
-> provider (Modal / Daytona / Islo / Kubernetes / …).
+> **Managed sandboxes work under every auth mode.** Each session's runner dials
+> back without a user cookie, so the server resolves its owner from the
+> managed-launch record the binding token identifies, and the runner's HTTP
+> callbacks carry a short-lived owner bearer from
+> `POST /v1/runners/{id}/token`. `accounts` and `oidc` both mint that bearer;
+> `header` mode doesn't need to, since the proxy asserts identity upstream.
 
 ### Single sign-on (OIDC)
 

@@ -159,23 +159,26 @@ the **model** keys in the next section — keep them separate.
 
 A managed sandbox opens two connections back to the server. The **host tunnel** is
 authenticated by the per-launch token directly — the per-Pod token Secret, always
-works. But each session's **runner tunnel**, opened by the runner the host spawns,
-authenticates with whatever *server* credential it can resolve — **not** the host
-token. So how you front the server matters:
+works. Each session's **runner tunnel**, opened by the runner the host spawns,
+presents a server-minted binding token rather than a user cookie; the server
+resolves the runner's owner from the managed-launch record bound to that
+`runner_id` (`resolve_managed_runner_owner`), so the tunnel registers with an
+owner under every auth mode.
 
-- **Header / OIDC-proxy auth, or single-user (no-auth) servers** — the runner
-  tunnel needs no extra identity; managed hosts work out of the box. (Verified
-  end-to-end on a header-auth server: a `host_type: managed` session launched a
-  runner Pod and ran a Claude turn on an injected `CLAUDE_CODE_OAUTH_TOKEN`.)
-- **The built-in `accounts` provider (`OMNIGENT_AUTH_ENABLED=1`)** — the runner
-  tunnel additionally requires a *user* identity, which the per-launch host token
-  does not carry, so the runner dial-back is refused (`403`) even though the host
-  tunnel connects. This is a framework-level managed-host interaction shared by
-  **all** sandbox providers (Modal / Daytona / Islo / …), not specific to Kubernetes.
+The runner's **HTTP callbacks** additionally gate on `require_user`, so a
+delegated runner mints a short-lived owner bearer via
+`POST /v1/runners/{id}/token`:
 
-So front the server with **header or OIDC auth** — a reverse proxy / IdP injects
-the user identity on every request, including the runner WebSocket (see
-[`deploy/README.md`](../../../README.md#auth)) — or run it single-user.
+- **`accounts` and `oidc`** both implement `mint_runner_token`, signing the same
+  HS256 session JWT the cookie path validates. Managed hosts work out of the box.
+  (Verified end-to-end on an `accounts` server: a `host_type: managed` session
+  launched a runner Pod and completed a Claude turn.)
+- **Header / OIDC-proxy auth, or single-user (no-auth) servers** — nothing to
+  mint; identity is asserted upstream (or absent by design). Also fine.
+
+> Earlier revisions of this guide said `accounts` mode refused the runner
+> dial-back with a `403`. That predates the delegated-credential work; it is no
+> longer true.
 
 ## Model credentials (LLM keys)
 
@@ -266,9 +269,9 @@ config inside the runner Pod.
   (`omnigent-creds`) doesn't exist in the runner namespace — its `envFrom` is
   non-optional, so the Pod can't start. Create it (see [Apply](#apply)).
 - **Host comes online but the session hangs / 403s on the first message:** the
-  server is using the built-in `accounts` provider, which doesn't support the
-  managed runner dial-back — see [Server auth](#server-auth-managed-hosts) (use
-  header/OIDC auth, or run single-user).
+  runner's owner didn't resolve. Check the server log for the launch's
+  `runner_id` — a runner with no managed-launch record is refused by design.
+  See [Server auth](#server-auth-managed-hosts).
 - **401 / "could not load Kubernetes configuration":** out of cluster, the server
   can't find a kubeconfig — set `kubeconfig` (or `OMNIGENT_KUBERNETES_KUBECONFIG`),
   or unset `in_cluster: true` if it isn't actually running in the cluster.
