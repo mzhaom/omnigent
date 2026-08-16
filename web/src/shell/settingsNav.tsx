@@ -12,6 +12,7 @@ import {
   ArrowLeftIcon,
   DownloadIcon,
   GitBranchIcon,
+  KeyRoundIcon,
   KeyboardIcon,
   PaletteIcon,
   Share2Icon,
@@ -35,6 +36,7 @@ export type SettingsSectionId =
   | "shortcuts"
   | "import"
   | "account"
+  | "credentials"
   | "members"
   | "policies"
   | "sharing"
@@ -48,6 +50,7 @@ const SECTION_IDS: readonly SettingsSectionId[] = [
   "shortcuts",
   "import",
   "account",
+  "credentials",
   "members",
   "policies",
   "sharing",
@@ -94,6 +97,10 @@ export function settingsNavGroups(
     // Account leads the group when present — it's the most-visited section
     // on a deploy with sign-in.
     general.unshift({ id: "account", label: "Account", icon: UserCogIcon });
+    // Model credentials are per-user, so they only mean anything where the
+    // server knows who you are. In single-user / header mode the deployment's
+    // own credential is the only one there can be.
+    general.push({ id: "credentials", label: "Model credentials", icon: KeyRoundIcon });
   }
   const groups: SettingsNavGroup[] = [];
   // Desktop (Local CLI) leads when present — it's the shell-specific section a
@@ -162,7 +169,10 @@ export function useSettingsRoute(): { inSettings: boolean; section: SettingsSect
   const singleUser = isSingleUserMode(info);
   const isValidSection =
     (SECTION_IDS as readonly string[]).includes(next) &&
-    !(singleUser && (next === "members" || next === "sharing"));
+    !(singleUser && (next === "members" || next === "sharing")) &&
+    // Per-user credentials need a signed-in identity to belong to; without a
+    // login session the deployment credential is the only one there is.
+    !(next === "credentials" && !hasAuthSession);
   const section = isValidSection ? (next as SettingsSectionId) : defaultSection;
   return { inSettings: true, section };
 }

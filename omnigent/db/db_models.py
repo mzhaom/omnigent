@@ -1595,3 +1595,58 @@ class SqlScheduledTaskRun(OmnigentBase):
             "conversation_id",
         ),
     )
+
+
+class SqlUserHarnessCredential(OmnigentBase):
+    """
+    SQLAlchemy model for the ``user_harness_credentials`` table.
+
+    A user's own model / git credential, supplied through the web UI and
+    projected into the managed sandbox their sessions run in — the
+    "bring your own key" path. Without it every managed runner shares the
+    deployment-wide credential the operator configured, so one team key
+    carries everyone's usage and rate limits.
+
+    One row per ``(user_id, name)``, where *name* is the environment
+    variable the harness itself reads (``CLAUDE_CODE_OAUTH_TOKEN``,
+    ``CODEX_ACCESS_TOKEN``, ``ANTHROPIC_API_KEY``, …). Writes are
+    restricted to
+    :data:`~omnigent.host.connect.HARNESS_CREDENTIAL_ENV_VARS` — the same
+    set the host forwards to its runners, so a name outside it could be
+    stored but would never reach the agent.
+
+    :param user_id: Owning user, e.g. ``"alice@example.com"``. A
+        credential is never readable across users; the API scopes every
+        query to the caller.
+    :param name: The credential's environment-variable name, e.g.
+        ``"CLAUDE_CODE_OAUTH_TOKEN"``.
+    :param ciphertext: The Fernet-encrypted secret value. Encrypted at
+        rest so a database dump (backup, replica, support export) does
+        not hand over live model credentials; the key lives outside the
+        database in ``OMNIGENT_CREDENTIALS_KEK``.
+    :param hint: Last four characters of the plaintext, stored in the
+        clear so the UI can show *which* key is set without decrypting.
+        Four characters is short enough to be useless to an attacker and
+        long enough to distinguish two keys.
+    :param created_at: Unix epoch seconds the credential was first set.
+    :param updated_at: Unix epoch seconds of the last overwrite.
+    """
+
+    __tablename__ = "user_harness_credentials"
+
+    # Tenant partition key: Databricks workspace id owning this row (0 = default). Part of the PK.
+    workspace_id: Mapped[int] = mapped_column(
+        BigInteger,
+        primary_key=True,
+        nullable=False,
+        server_default="0",
+        default=current_workspace_id,
+    )
+    # String(128) matches session_permissions.user_id and every other
+    # user-identity column in this schema.
+    user_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    name: Mapped[str] = mapped_column(String(128), primary_key=True)
+    ciphertext: Mapped[str] = mapped_column(Text, nullable=False)
+    hint: Mapped[str] = mapped_column(String(8), nullable=False)
+    created_at: Mapped[int] = mapped_column(Integer, nullable=False)
+    updated_at: Mapped[int] = mapped_column(Integer, nullable=False)

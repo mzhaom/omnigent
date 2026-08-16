@@ -473,7 +473,11 @@ def _render_host_command(server_url: str) -> list[str]:
 
 
 def build_token_secret_manifest(
-    *, secret_name: str, namespace: str, token: str
+    *,
+    secret_name: str,
+    namespace: str,
+    token: str,
+    harness_env: Mapping[str, str] | None = None,
 ) -> dict[str, object]:
     """
     Build the per-Pod launch-token Secret manifest as a plain dict.
@@ -485,12 +489,28 @@ def build_token_secret_manifest(
     ``managed-by``/``role`` GC pair — the ``omnigent.ai/agent`` classifier is
     stamped on the Pod alone, since it is an admission selector, not a GC one.
 
+    The session owner's own harness credentials ride here too, rather than in a
+    Secret of their own. Reusing this one is what keeps "bring your own key"
+    free of new machinery: it is already created before the Pod and deleted
+    with it, already covered by the server SA's existing create/delete grant,
+    and already scoped to exactly one launch — so a user's key lives no longer
+    than the sandbox it was minted for, with no extra cleanup path to leak it.
+
     :param secret_name: The Secret name (see :func:`_token_secret_name`).
     :param namespace: Namespace the Secret is created in.
     :param token: The raw launch token (the apiserver base64-encodes
         ``stringData``).
+    :param harness_env: The session owner's own credentials, or ``None`` /
+        empty when they have stored none and the deployment-wide Secret should
+        apply alone. ``HOST_TOKEN`` is never overridable from here.
     :returns: The Secret manifest dict.
     """
+    string_data: dict[str, str] = {HOST_TOKEN_ENV_VAR: token}
+    if harness_env:
+        # The launch token wins unconditionally. A stored credential named
+        # HOST_TOKEN would otherwise let a user overwrite their own Pod's
+        # tunnel credential and break the launch (or, worse, pin a stale one).
+        string_data.update({k: v for k, v in harness_env.items() if k != HOST_TOKEN_ENV_VAR})
     return {
         "apiVersion": "v1",
         "kind": "Secret",
@@ -500,7 +520,7 @@ def build_token_secret_manifest(
             "labels": {_MANAGED_BY_LABEL: _MANAGED_BY_VALUE, _ROLE_LABEL: _ROLE_VALUE},
         },
         "type": "Opaque",
-        "stringData": {HOST_TOKEN_ENV_VAR: token},
+        "stringData": string_data,
     }
 
 
@@ -526,6 +546,7 @@ def build_job_manifest(
     pvc_mounts: Sequence[Mapping[str, object]] | None = None,
     secret_mounts: Sequence[Mapping[str, object]] | None = None,
     agent_name: str | None = None,
+    token_secret_carries_env: bool = False,
     backoff_limit: int = _JOB_BACKOFF_LIMIT,
     active_deadline_seconds: int = _JOB_ACTIVE_DEADLINE_S,
 ) -> dict[str, object]:
@@ -627,6 +648,11 @@ def build_job_manifest(
         ``None``/empty → omit fail-safe): the value selects which credential an
         admission policy injects, so it must equal the agent name exactly rather
         than be coerced into a collision with a different name.
+    :param token_secret_carries_env: ``True`` when the per-Job token Secret also
+        holds the session owner's own harness credentials, so both containers
+        project it via ``envFrom`` (after the deployment-wide Secret, which it
+        therefore overrides). ``False`` keeps the token reaching the host through
+        its ``secretKeyRef`` alone.
     :param backoff_limit: Maximum container restart attempts before the Job
         is marked Failed.
     :param active_deadline_seconds: Hard lifetime cap for the Job.
@@ -722,9 +748,25 @@ def build_job_manifest(
         "securityContext": container_security,
         "volumeMounts": home_mount,
     }
+    # Credential sources, lowest precedence first — envFrom entries are applied
+    # in order, so a later one overrides an earlier one on the same name.
+    #   1. the deployment-wide Secret: the shared floor every runner gets.
+    #   2. the per-Pod Secret, when it also carries the session owner's own
+    #      credentials: theirs must win over the shared key, or "bring your own
+    #      key" would silently keep billing the team account.
+    # The deployment Secret is marked optional so a deployment that relies
+    # solely on per-user credentials needs no placeholder Secret; without that,
+    # its absence wedges every Pod in CreateContainerConfigError instead of
+    # letting the user's own key carry the launch.
+    cred_env_from: list[dict[str, object]] = []
     if harness_secret:
-        # The clone may need GIT_TOKEN (private repos) from the harness Secret.
-        init_container["envFrom"] = [{"secretRef": {"name": harness_secret}}]
+        cred_env_from.append({"secretRef": {"name": harness_secret, "optional": True}})
+    if token_secret_carries_env:
+        cred_env_from.append({"secretRef": {"name": token_secret_name}})
+
+    if cred_env_from:
+        # The clone may need GIT_TOKEN (private repos) from either source.
+        init_container["envFrom"] = list(cred_env_from)
 
     host_env: list[dict[str, object]] = [
         {"name": "HOME", "value": _HOME_DIR},
@@ -748,8 +790,8 @@ def build_job_manifest(
         "securityContext": container_security,
         "volumeMounts": [*home_mount, *pvc_volume_mounts, *secret_volume_mounts],
     }
-    if harness_secret:
-        host_container["envFrom"] = [{"secretRef": {"name": harness_secret}}]
+    if cred_env_from:
+        host_container["envFrom"] = list(cred_env_from)
 
     pod_spec: dict[str, object] = {
         "restartPolicy": "OnFailure",
@@ -1007,6 +1049,7 @@ class KubernetesSandboxLauncher(SandboxHostLauncher):
             resume_stopped=True,
             programmatic_terminate=True,
             classifies_runner_by_agent=True,
+            injects_user_credentials=True,
         )
 
     def __init__(
@@ -1273,6 +1316,7 @@ class KubernetesSandboxLauncher(SandboxHostLauncher):
         repo_name: str | None = None,
         host_config: dict[str, object] | None = None,
         agent_name: str | None = None,
+        harness_env: Mapping[str, str] | None = None,
         on_stage: Callable[[str], None] | None = None,
     ) -> str:
         """
@@ -1291,7 +1335,13 @@ class KubernetesSandboxLauncher(SandboxHostLauncher):
             ``None``.
         :param agent_name: Server-resolved built-in agent name the session runs,
             stamped as the Job's ``omnigent.ai/agent`` classifier, or ``None`` to
-            leave the runner unclassified.
+            leave the runner unclassified. Threaded only because this provider
+            declares ``classifies_runner_by_agent``.
+        :param harness_env: The session owner's own harness credentials, folded
+            into the per-Job token Secret and projected over the
+            deployment-wide one. ``None`` / empty leaves the deployment
+            credential in sole effect. Threaded only because this provider
+            declares ``injects_user_credentials``.
         :param on_stage: Progress observer; invoked with ``"starting"``.
         :returns: The absolute in-sandbox workspace path.
         :raises click.ClickException: When creation fails or the host does not
@@ -1337,13 +1387,17 @@ class KubernetesSandboxLauncher(SandboxHostLauncher):
                     pvc_mounts=self._pvc_mounts,
                     secret_mounts=self._secret_mounts,
                     agent_name=agent_name,
+                    token_secret_carries_env=bool(harness_env),
                 )
                 # Secret before Job so the Pod's secretKeyRef resolves
                 # immediately.
                 core.create_namespaced_secret(
                     namespace,
                     build_token_secret_manifest(
-                        secret_name=secret_name, namespace=namespace, token=token
+                        secret_name=secret_name,
+                        namespace=namespace,
+                        token=token,
+                        harness_env=harness_env,
                     ),
                     _request_timeout=_POD_READY_REQUEST_TIMEOUT_S,
                 )

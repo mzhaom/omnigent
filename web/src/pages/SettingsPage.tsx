@@ -91,6 +91,13 @@ import {
 } from "@/components/ui/dialog";
 import { KeyboardShortcutsList } from "@/components/KeyboardShortcutsDialog";
 import { changePassword, logout } from "@/lib/accountsApi";
+import {
+  CREDENTIAL_LABELS,
+  deleteHarnessCredential,
+  listHarnessCredentials,
+  putHarnessCredential,
+  type HarnessCredential,
+} from "@/lib/harnessCredentialsApi";
 import { getCurrentIsAdmin, getCurrentUserId, resolveIdentity } from "@/lib/identity";
 import { useServerInfo } from "@/lib/CapabilitiesContext";
 import { useOmnigentAnalytics, useOmnigentPageView } from "@/lib/analytics";
@@ -286,6 +293,7 @@ export function SettingsPage() {
       {section === "shortcuts" && <ShortcutsSection />}
       {section === "import" && <ImportSection />}
       {section === "account" && hasAuthSession && <AccountSection />}
+      {section === "credentials" && hasAuthSession && <CredentialsSection />}
       {section === "archived" && <ArchivedSection />}
       {section === "cli" && isElectronShell() && <LocalCliSection />}
       {section === "updates" && isElectronShell() && <UpdatesSection />}
@@ -1875,6 +1883,150 @@ function ImportSection() {
       description="Pull your recent local chats from a machine you're running into Omnigent. Sessions already imported are skipped."
     >
       <ImportSessionsPanel />
+    </Section>
+  );
+}
+
+/**
+ * Per-user model credentials ("bring your own key").
+ *
+ * What a user stores here is injected into the managed sandbox their sessions
+ * launch, so the agent authenticates as them — their subscription, their rate
+ * limits — instead of using the one key the deployment configured for
+ * everyone. Values are write-only: the server returns a four-character hint so
+ * two keys can be told apart, never the secret.
+ */
+function CredentialsSection() {
+  const [rows, setRows] = useState<HarnessCredential[] | null>(null);
+  const [supported, setSupported] = useState<string[]>([]);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [name, setName] = useState("");
+  const [value, setValue] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
+
+  const reload = useCallback(async () => {
+    try {
+      const list = await listHarnessCredentials();
+      setRows(list.data);
+      setSupported(list.supported);
+      setLoadError(null);
+      // Default the picker to the first name that isn't stored yet, so the
+      // common case (adding your first key) needs no selection.
+      setName((current) => {
+        if (current) return current;
+        const stored = new Set(list.data.map((r) => r.name));
+        return list.supported.find((n) => !stored.has(n)) ?? list.supported[0] ?? "";
+      });
+    } catch (e) {
+      setLoadError(e instanceof Error ? e.message : String(e));
+    }
+  }, []);
+
+  useEffect(() => {
+    void reload();
+  }, [reload]);
+
+  const onSave = useCallback(async () => {
+    if (!name || !value.trim()) return;
+    setBusy(true);
+    setError(null);
+    setSaved(false);
+    const result = await putHarnessCredential(name, value.trim());
+    setBusy(false);
+    if (result.ok) {
+      setValue("");
+      setSaved(true);
+      await reload();
+    } else {
+      setError(result.error);
+    }
+  }, [name, value, reload]);
+
+  const onDelete = useCallback(
+    async (credential: string) => {
+      await deleteHarnessCredential(credential);
+      await reload();
+    },
+    [reload],
+  );
+
+  if (loadError !== null) {
+    return (
+      <Section title="Model credentials">
+        <p className="text-ui text-muted-foreground">{loadError}</p>
+      </Section>
+    );
+  }
+
+  return (
+    <Section
+      title="Model credentials"
+      description="Your own keys, used by agents running in sandboxes this server creates for you. Without one, your sessions fall back to the key this deployment shares with everyone. A change takes effect on your next session — one already running keeps the credential it started with."
+    >
+      <div className="flex flex-col gap-6">
+        <div className="flex flex-col gap-2">
+          {rows === null ? (
+            <p className="text-ui text-muted-foreground">Loading…</p>
+          ) : rows.length === 0 ? (
+            <p className="text-ui text-muted-foreground">You haven't added any credentials yet.</p>
+          ) : (
+            rows.map((row) => (
+              <div
+                key={row.name}
+                className="flex items-center justify-between gap-3 rounded-md border px-3 py-2"
+              >
+                <div className="min-w-0">
+                  <div className="truncate text-ui font-medium">
+                    {CREDENTIAL_LABELS[row.name] ?? row.name}
+                  </div>
+                  <div className="truncate text-xs text-muted-foreground">
+                    {row.name} · ends in {row.hint} · updated {absoluteTime(row.updated_at * 1000)}
+                  </div>
+                </div>
+                <Button variant="ghost" size="sm" onClick={() => void onDelete(row.name)}>
+                  Remove
+                </Button>
+              </div>
+            ))
+          )}
+        </div>
+
+        <div className="flex flex-col gap-3">
+          <Select value={name} onValueChange={setName}>
+            <SelectTrigger className="w-full">
+              <SelectValue placeholder="Choose a credential" />
+            </SelectTrigger>
+            <SelectContent>
+              {supported.map((n) => (
+                <SelectItem key={n} value={n}>
+                  {CREDENTIAL_LABELS[n] ?? n}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <Input
+            type="password"
+            autoComplete="off"
+            placeholder="Paste the value"
+            value={value}
+            onChange={(e) => setValue(e.target.value)}
+          />
+          {name === "CLAUDE_CODE_OAUTH_TOKEN" && (
+            <p className="text-xs text-muted-foreground">
+              Run <code>claude setup-token</code> on your own machine and paste the result.
+            </p>
+          )}
+          {error && <p className="text-ui text-destructive">{error}</p>}
+          {saved && <p className="text-ui text-muted-foreground">Saved.</p>}
+          <div>
+            <Button onClick={() => void onSave()} disabled={busy || !name || !value.trim()}>
+              {busy ? "Saving…" : "Save credential"}
+            </Button>
+          </div>
+        </div>
+      </div>
     </Section>
   );
 }

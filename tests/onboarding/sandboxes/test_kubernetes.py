@@ -239,14 +239,82 @@ def test_build_token_secret_manifest_carries_token_in_stringdata() -> None:
     assert secret["type"] == "Opaque"
 
 
+def test_build_token_secret_manifest_carries_user_harness_credentials() -> None:
+    """The session owner's own credentials ride the per-Job Secret beside the token.
+
+    Reusing the token Secret is what keeps bring-your-own-key free of new
+    machinery: it is already created before the Job, deleted with it, and
+    covered by the server SA's existing grant.
+    """
+    secret = build_token_secret_manifest(
+        secret_name="omnigent-pod-token",
+        namespace="omnigent-sandboxes",
+        token=_TOKEN,
+        harness_env={"CLAUDE_CODE_OAUTH_TOKEN": "user-tok", "GIT_TOKEN": "ghp_x"},
+    )
+    assert secret["stringData"] == {
+        HOST_TOKEN_ENV_VAR: _TOKEN,
+        "CLAUDE_CODE_OAUTH_TOKEN": "user-tok",
+        "GIT_TOKEN": "ghp_x",
+    }
+
+
+def test_build_token_secret_manifest_user_credentials_cannot_override_the_token() -> None:
+    """A stored credential named like the launch token never displaces it.
+
+    Without this the user's own store would be a lever to overwrite their Job's
+    tunnel credential and break — or misdirect — the launch.
+    """
+    secret = build_token_secret_manifest(
+        secret_name="omnigent-pod-token",
+        namespace="omnigent-sandboxes",
+        token=_TOKEN,
+        harness_env={HOST_TOKEN_ENV_VAR: "attacker-supplied"},
+    )
+    assert secret["stringData"] == {HOST_TOKEN_ENV_VAR: _TOKEN}
+
+
+def test_build_job_manifest_user_credentials_override_the_deployment_secret() -> None:
+    """The per-Job Secret is projected AFTER the deployment-wide one.
+
+    envFrom applies in order, so the owner's own key must come last — otherwise
+    the shared deployment key wins and bring-your-own-key silently keeps
+    billing the team account.
+    """
+    manifest = build_job_manifest(**{**_MANIFEST_KW, "token_secret_carries_env": True})
+    spec = _pod_spec(manifest)
+    expected = [
+        {"secretRef": {"name": "omnigent-creds", "optional": True}},
+        {"secretRef": {"name": _MANIFEST_KW["token_secret_name"]}},
+    ]
+    assert spec["containers"][0]["envFrom"] == expected
+    # The init container clones the repo, so a per-user GIT_TOKEN must reach it too.
+    assert spec["initContainers"][0]["envFrom"] == expected
+
+
+def test_build_job_manifest_omits_token_secret_envfrom_without_user_credentials() -> None:
+    """No per-user credentials → the token Secret stays a secretKeyRef only.
+
+    Projecting it wholesale would put the launch token in the container
+    environment for no reason.
+    """
+    manifest = build_job_manifest(**_MANIFEST_KW)
+    names = [ref["secretRef"]["name"] for ref in _pod_spec(manifest)["containers"][0]["envFrom"]]
+    assert names == ["omnigent-creds"]
+
+
 def test_build_job_manifest_harness_secret_projects_into_both_containers() -> None:
-    """The harness creds Secret is projected via envFrom on init (for clone) + host."""
+    """The harness creds Secret is projected via envFrom on init (for clone) + host.
+
+    Marked optional so a deployment that relies solely on per-user credentials
+    needs no placeholder Secret; without that, a missing Secret wedges every
+    runner Pod in CreateContainerConfigError.
+    """
     manifest = build_job_manifest(**_MANIFEST_KW)
     spec = _pod_spec(manifest)
-    init = spec["initContainers"][0]
-    host = spec["containers"][0]
-    assert init["envFrom"] == [{"secretRef": {"name": "omnigent-creds"}}]
-    assert host["envFrom"] == [{"secretRef": {"name": "omnigent-creds"}}]
+    expected = [{"secretRef": {"name": "omnigent-creds", "optional": True}}]
+    assert spec["initContainers"][0]["envFrom"] == expected
+    assert spec["containers"][0]["envFrom"] == expected
 
 
 def test_build_job_manifest_omits_envfrom_without_harness_secret() -> None:

@@ -188,6 +188,10 @@ class HostStore:
         :param storage_location: SQLAlchemy database URI, e.g.
             ``"sqlite:///hosts.db"``.
         """
+        # Retained (like PermissionStore) so callers holding only this store
+        # can build a sibling store on the same database — the managed-host
+        # launch path resolves per-user credentials that way.
+        self.storage_location = storage_location
         self._engine: Engine = get_or_create_engine(storage_location)
         self._session = make_named_managed_session_maker(
             self._engine,

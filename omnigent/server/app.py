@@ -84,6 +84,7 @@ from omnigent.server.routes.sessions import (
 from omnigent.server.routes.sharing import create_sharing_router
 from omnigent.server.routes.terminal_attach import create_terminal_attach_router
 from omnigent.server.routes.usage import create_usage_router
+from omnigent.server.routes.user_credentials import create_user_credentials_router
 from omnigent.server.runner_session_init import RunnerSessionInitializer
 from omnigent.server.scheduled import ScheduledTaskScheduler
 from omnigent.server.ws_origin import WebSocketOriginMiddleware
@@ -2271,6 +2272,23 @@ def create_app(
         ),
         prefix="/v1",
         tags=["usage"],
+    )
+    # Per-user harness credentials ("bring your own key"). User-scoped like
+    # usage above: what a user stores here is injected into the managed
+    # sandboxes THEIR sessions launch, so their subscription authenticates the
+    # agent instead of the deployment's shared key.
+    app.include_router(
+        create_user_credentials_router(
+            auth_provider=auth_provider,
+            # permission_store is optional on this factory; without it there is
+            # no database URI to bind the credential store to, and the routes
+            # answer "unavailable" rather than the app failing to construct.
+            storage_location=(
+                permission_store.storage_location if permission_store is not None else None
+            ),
+        ),
+        prefix="/v1",
+        tags=["credentials"],
     )
     # Read-only built-in agent discovery (designs/BUILTIN_AGENTS.md).
     # Successor to the removed GET /api/agents list; lists only

@@ -83,6 +83,13 @@ class SandboxCapabilities:
         ``omnigent.ai/agent`` label). When set, the managed launch path
         threads ``agent_name`` into ``start_host``; providers that leave
         it ``False`` never receive the keyword.
+    :param injects_user_credentials: Provider can deliver the session
+        owner's OWN harness credentials into the sandbox, so their
+        subscription — not the deployment's shared key — authenticates
+        the agent. When set, the managed launch path resolves the
+        owner's stored credentials and threads them into ``start_host``
+        as ``harness_env``; providers that leave it ``False`` never
+        receive the keyword and keep using the deployment credential.
     """
 
     cli_bootstrap: bool = False
@@ -94,6 +101,7 @@ class SandboxCapabilities:
     streaming_exec: bool = False
     foreground_exec: bool = False
     classifies_runner_by_agent: bool = False
+    injects_user_credentials: bool = False
 
 
 @dataclass(frozen=True)
